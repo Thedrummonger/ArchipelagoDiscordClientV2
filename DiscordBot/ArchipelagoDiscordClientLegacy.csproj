@@ -15,6 +15,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\ArchipelagoDiscordWebTracker\src\Archipelago.WebTracker\Archipelago.WebTracker.csproj" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Reference Include="TDMUtils">
       <HintPath>..\TDMUtils.dll</HintPath>
     </Reference>

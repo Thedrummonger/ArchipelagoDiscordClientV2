@@ -1,5 +1,6 @@
 ﻿using ArchipelagoDiscordClientLegacy.Commands;
 using ArchipelagoDiscordClientLegacy.Handlers;
+using ArchipelagoDiscordClientLegacy.Hosting;
 using Discord;
 using Discord.WebSocket;
 using System.Collections.Concurrent;
@@ -45,13 +46,56 @@ namespace ArchipelagoDiscordClientLegacy.Data
             }
 
             public DiscordSocketClient Client { get; private set; }
+            private readonly SemaphoreSlim trackerLifecycle = new(1, 1);
+            private BotWebTracker? webTracker;
+            public IReadOnlyCollection<string> WebTrackerAddresses => webTracker?.Addresses ?? [];
+
+            public async Task StartWebTrackerAsync(CancellationToken cancellationToken = default)
+            {
+                await trackerLifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    if (webTracker is not null || appSettings.WebTracker?.Enabled == false) return;
+                    BotWebTracker? tracker = null;
+                    try
+                    {
+                        tracker = new BotWebTracker(this);
+                        await tracker.StartAsync(cancellationToken).ConfigureAwait(false);
+                        webTracker = tracker;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"Web tracker could not start: {ex.Message}. The bot will continue running.");
+                        if (tracker is not null)
+                            try { await tracker.DisposeAsync().ConfigureAwait(false); }
+                            catch (Exception cleanup) { Console.WriteLine($"Web tracker cleanup failed: {cleanup.Message}"); }
+                    }
+                }
+                finally { trackerLifecycle.Release(); }
+            }
+
+            public async Task StopWebTrackerAsync()
+            {
+                await trackerLifecycle.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (webTracker is null) return;
+                    var tracker = webTracker;
+                    webTracker = null;
+                    try { await tracker.DisposeAsync().ConfigureAwait(false); }
+                    catch (Exception ex) { Console.WriteLine($"Web tracker shutdown failed: {ex.Message}"); }
+                }
+                finally { trackerLifecycle.Release(); }
+            }
             /// <summary>
             /// Starts the Discord bot by logging in and connecting to Discord.
             /// </summary>
             public async Task Start()
             {
                 await Client!.LoginAsync(TokenType.Bot, appSettings.BotToken.Trim());
-                await Client.StartAsync();
+                await StartWebTrackerAsync();
+                try { await Client.StartAsync(); }
+                catch { await StopWebTrackerAsync(); throw; }
             }
             /// <summary>
             /// Creates cached session data for the given channel. Should be used when a new session is created.

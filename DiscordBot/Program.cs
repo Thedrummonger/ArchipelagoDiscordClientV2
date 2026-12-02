@@ -14,11 +14,16 @@ namespace ArchipelagoDiscordClientLegacy
         {
             var BotClient = await RunBotAsync(args);
 
-            //Allow for console commands, this loop will not exit unless the exit command is entered
-            ConsoleCommandHandlers.RunUserInputLoop(BotClient);
-
-            //If the above loop does exit, most likely because the exit command has been executed, gracefully close all connections before closing the application
-            await BotClient.DisconnectAllClients();
+            try
+            {
+                //Allow for console commands, this loop will not exit unless the exit command is entered
+                ConsoleCommandHandlers.RunUserInputLoop(BotClient);
+            }
+            finally
+            {
+                try { await BotClient.DisconnectAllClients(); }
+                finally { await BotClient.StopWebTrackerAsync(); }
+            }
         }
 
         public static async Task<DiscordBot> RunBotAsync(string[] args)

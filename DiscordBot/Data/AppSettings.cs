@@ -10,6 +10,15 @@ namespace ArchipelagoDiscordClientLegacy.Data
     {
         public string BotToken = "";
         public SessionSetting AppDefaultSettings = new() { IgnoreTags = ["tracker", "textonly"] };
+        public WebTrackerSettings WebTracker { get; set; } = new();
+    }
+
+    public class WebTrackerSettings
+    {
+        public bool Enabled { get; set; } = true;
+        public string Urls { get; set; } = "http://0.0.0.0:5082";
+        // Relative paths resolve under the bot's existing DrathBot/Archipelago data directory.
+        public string HistoryDirectory { get; set; } = "WebTrackerHistory";
     }
 
     /// <summary>

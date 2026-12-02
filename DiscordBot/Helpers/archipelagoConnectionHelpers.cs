@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using Archipelago.MultiClient.Net;
 using Archipelago.MultiClient.Net.Enums;
 using Archipelago.MultiClient.Net.Helpers;
@@ -155,6 +155,11 @@ namespace ArchipelagoDiscordClientLegacy.Helpers
             Sessions.SessionConstructor sessionConstructor,
             out string Message)
         {
+            if (SeedManagement.SeedPreparation.IsPreparing(channel.Id))
+            {
+                Message = "This channel is in prep mode. Use /cancel_prep or /generate_seed before connecting.";
+                return false;
+            }
             try
             {
                 var session = ArchipelagoSessionFactory.CreateSession(sessionConstructor.ArchipelagoConnectionInfo!.IP, sessionConstructor.ArchipelagoConnectionInfo!.Port);

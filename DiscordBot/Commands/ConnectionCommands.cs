@@ -1,4 +1,4 @@
-﻿using Archipelago.MultiClient.Net;
+using Archipelago.MultiClient.Net;
 using Archipelago.MultiClient.Net.Enums;
 using Archipelago.MultiClient.Net.Helpers;
 using ArchipelagoDiscordClientLegacy.Data;
@@ -151,21 +151,30 @@ namespace ArchipelagoDiscordClientLegacy.Commands
 
             public SlashCommandProperties Properties => new SlashCommandBuilder()
                 .WithName(Name)
-                    .WithDescription("Disconnect this channel from the Archipelago server").Build();
+                    .WithDescription("Disconnect this channel from the Archipelago server")
+                    .AddOption("remove_seed_files", ApplicationCommandOptionType.Boolean, "Delete all uploaded files for this seed; defaults to false", false).Build();
 
             public async Task ExecuteCommand(SocketSlashCommand command, DiscordBot discordBot)
             {
-                if (!command.Validate(discordBot, true, out CommandData.CommandDataModel Data, out string result))
+                if (!command.Validate(discordBot, out var session, out CommandData.CommandDataModel Data, out string result))
                 {
                     await command.RespondAsync(embed: new EmbedBuilder().WithDescription(result).WithColor(Color.Red).Build(), ephemeral: true);
                     return;
                 }
+                var removeSeedFiles = Data.GetArg("remove_seed_files")?.GetValue<bool>() ?? false;
+                var seedDirectory = removeSeedFiles ? SeedManagement.SeedFiles.GetSeedDirectory(session!.ArchipelagoSession.RoomState.Seed) : null;
                 await command.RespondAsync(embed: new EmbedBuilder().WithDescription("Disconnecting from the Archipelago server.").Build());
 
                 await ArchipelagoConnectionHelpers.CleanAndCloseChannel(discordBot, Data.ChannelId);
+                if (seedDirectory is not null)
+                {
+                    Directory.Delete(seedDirectory, true);
+                    SeedManagement.SeedFiles.NotifyFilesChanged(seedDirectory);
+                }
 
                 await command.ModifyOriginalResponseAsync(x => x.Embed = new EmbedBuilder()
-                    .WithDescription("Successfully disconnected from the Archipelago server.")
+                    .WithDescription(removeSeedFiles ? "Successfully disconnected from the Archipelago server. Uploaded seed files deleted."
+                        : "Successfully disconnected from the Archipelago server.")
                     .WithColor(Color.Orange).Build());
             }
         }

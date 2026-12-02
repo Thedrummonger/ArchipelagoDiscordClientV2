@@ -1,4 +1,4 @@
-﻿using ArchipelagoDiscordClientLegacy.Data;
+using ArchipelagoDiscordClientLegacy.Data;
 using ArchipelagoDiscordClientLegacy.Handlers;
 using ArchipelagoDiscordClientLegacy.Helpers;
 using TDMUtils;
@@ -29,6 +29,7 @@ namespace ArchipelagoDiscordClientLegacy
         public static async Task<DiscordBot> RunBotAsync(string[] args)
         {
             if (!Path.Exists(Constants.Paths.BaseFilePath)) { Directory.CreateDirectory(Constants.Paths.BaseFilePath); }
+            SeedManagement.ArchipelagoInstall.Initialize();
             var Config = DataFileUtilities.LoadObjectFromFileOrDefault(Constants.Paths.ConfigFile, new AppSettings(), true);
             if (Config.BotToken.IsNullOrWhiteSpace())
             {

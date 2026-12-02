@@ -4,6 +4,7 @@ using Discord;
 using Discord.Net;
 using Discord.WebSocket;
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.WebSockets;
 using TDMUtils;
@@ -18,13 +19,14 @@ namespace ArchipelagoDiscordClientLegacy.Handlers
     {
         private static readonly Tuple<string, string> Formatter = new("```ansi\n", "\n```");
         private static readonly string LineSeparator = "\n\n";
-        public Queue<IQueuedMessage> Queue = [];
+        public ConcurrentQueue<IQueuedMessage> Queue = new();
         /// <summary>
         /// Continuously processes and sends queued messages for the session while the session remains active.
         /// </summary>
         public async Task ProcessChannelMessages()
         {
-            while (discordBot.ActiveSessions.ContainsKey(ChannelSession.DiscordChannel.Id))
+            while (discordBot.ActiveSessions.TryGetValue(ChannelSession.DiscordChannel.Id, out var currentSession)
+                && ReferenceEquals(currentSession, ChannelSession))
             {
                 if (Program.ShowHeartbeat) { Console.WriteLine($"Message Queue Heartbeat: {ChannelSession.DiscordChannel.Id}, Queue: {Queue.Count}"); }
                 var HasQueue = Queue.TryPeek(out var PeekedItem);
@@ -72,20 +74,21 @@ namespace ArchipelagoDiscordClientLegacy.Handlers
 
                         case QueuedMessage queuedMessage:
                             Console.WriteLine($"Sending Message");
-                            Queue.Dequeue();
+                            Queue.TryDequeue(out _);
                             discordBot.QueueAPIAction(ChannelSession.DiscordChannel, queuedMessage);
                             break;
 
                         default:
-                            var ErrorMessage = Queue.Dequeue();
-                            Console.WriteLine($"Unable to process queued message of type: {ErrorMessage.GetType()}\n{ErrorMessage.ToFormattedJson()}");
+                            Queue.TryDequeue(out _);
+                            Console.WriteLine($"Unable to process queued message of type: {PeekedItem?.GetType()}");
                             break;
                     }
                 }
                 catch (Exception e)
                 {
-                    var ErrorMessage = Queue.Dequeue();
-                    Console.WriteLine($"Error processing message {ErrorMessage.GetType()}\n{e}\n{ErrorMessage.ToFormattedJson()}");
+                    if (Queue.TryPeek(out var next) && ReferenceEquals(next, PeekedItem))
+                        Queue.TryDequeue(out _);
+                    Console.WriteLine($"Error processing message {PeekedItem?.GetType()}\n{e}");
                 }
                 Console.WriteLine($"handled message, Waiting {Constants.DiscordRateLimits.SendMessage}");
 
@@ -108,16 +111,19 @@ namespace ArchipelagoDiscordClientLegacy.Handlers
             UserPings = [];
             if (Queue.Count == 0) { return []; }
             var messageBatch = new List<string>();
-            while (Queue.Count > 0)
+            while (Queue.TryPeek(out var nextItem))
             {
-                var nextItem = Queue.Peek();
                 if (nextItem is not QueuedItemLogMessage NextItemLogMessage) break;
                 var ItemMessageString = CreateItemMessageString(NextItemLogMessage);
                 var simulatedMessage = GetFinalMessage([.. messageBatch, ItemMessageString]);
                 if (simulatedMessage.Length > CharLimit)
-                    break;
+                {
+                    if (messageBatch.Count > 0) break;
+                    ItemMessageString = TakeMessageChunk(NextItemLogMessage, CharLimit - Formatter.Item1.Length - Formatter.Item2.Length);
+                }
+                else
+                    Queue.TryDequeue(out _);
 
-                Queue.Dequeue();
                 messageBatch.Add(ItemMessageString);
                 foreach (var userId in NextItemLogMessage.UsersToPing)
                     UserPings.Add(userId);
@@ -130,20 +136,31 @@ namespace ArchipelagoDiscordClientLegacy.Handlers
             if (Queue.Count == 0) { return []; }
             var messageBatch = new List<string>();
             Type? TargetType = null;
-            while (Queue.Count > 0)
+            while (Queue.TryPeek(out var nextItem))
             {
-                var nextItem = Queue.Peek();
                 if (nextItem is not CombinableMessage NextItemLogMessage) break;
                 TargetType ??= NextItemLogMessage.Type;
                 if (NextItemLogMessage.Type != TargetType) break;
                 var simulatedMessage = string.Join('\n', [.. messageBatch, NextItemLogMessage.Message]);
                 if (simulatedMessage.Length > CharLimit)
+                {
+                    if (messageBatch.Count > 0) break;
+                    messageBatch.Add(TakeMessageChunk(NextItemLogMessage, CharLimit));
                     break;
+                }
 
-                Queue.Dequeue();
+                Queue.TryDequeue(out _);
                 messageBatch.Add(NextItemLogMessage.Message!);
             }
             return messageBatch;
+        }
+
+        private static string TakeMessageChunk(IQueuedMessage message, int length)
+        {
+            if (char.IsHighSurrogate(message.Message![length - 1])) length--;
+            var chunk = message.Message[..length];
+            message.Message = message.Message[length..];
+            return chunk;
         }
 
         private static string CreateItemMessageString(QueuedItemLogMessage logMessage) =>
@@ -168,7 +185,7 @@ namespace ArchipelagoDiscordClientLegacy.Handlers
         /// Indicates whether the queue should continue processing API requests.
         /// </summary>
         public bool IsProcessing = true;
-        public Queue<(ISocketMessageChannel channel, IQueuedAPIAction Action)> Queue = [];
+        public ConcurrentQueue<(ISocketMessageChannel channel, IQueuedAPIAction Action)> Queue = new();
         /// <summary>
         /// Continuously processes and sends queued API requests while the bot is running.
         /// </summary>
@@ -184,17 +201,18 @@ namespace ArchipelagoDiscordClientLegacy.Handlers
                 }
                 try
                 {
-                    var (channel, action) = Queue.Dequeue();
+                    if (!Queue.TryDequeue(out var request)) continue;
+                    var (channel, action) = request;
                     if (channel is null || action is null) continue;
 
                     switch (action)
                     {
                         case QueuedMessage messageAction:
-                            _ = channel.SendMessageAsync(messageAction.Message, embeds: messageAction.Embeds);
+                            await channel.SendMessageAsync(messageAction.Message, embeds: messageAction.Embeds);
                             break;
                         case QueuedChannelRename channelRename:
                             if (channel is ITextChannel socketTextChannel)
-                                _ = socketTextChannel.ModifyAsync(properties => properties.Name = channelRename.Name);
+                                await socketTextChannel.ModifyAsync(properties => properties.Name = channelRename.Name);
                             break;
                     }
 

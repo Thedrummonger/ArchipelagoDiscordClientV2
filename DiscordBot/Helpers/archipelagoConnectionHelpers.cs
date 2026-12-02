@@ -3,6 +3,7 @@ using Archipelago.MultiClient.Net;
 using Archipelago.MultiClient.Net.Enums;
 using Archipelago.MultiClient.Net.Helpers;
 using Archipelago.MultiClient.Net.MessageLog.Messages;
+using Archipelago.MultiClient.Net.Packets;
 using ArchipelagoDiscordClientLegacy.Data;
 using Discord;
 using Discord.WebSocket;
@@ -211,6 +212,11 @@ namespace ArchipelagoDiscordClientLegacy.Helpers
         {
             FailedLogins = [];
             CreatedSessions = [];
+            var connectionCount = session.ParentBot.ActiveSessions.Values.Sum(s => 1 + s.GetAuxiliarySlotNames().Length);
+            ThreadPool.GetMinThreads(out var workerThreads, out var completionPortThreads);
+            ThreadPool.SetMinThreads(Math.Max(workerThreads,
+                Math.Max(ThreadPool.ThreadCount, connectionCount) + Math.Max(8, Environment.ProcessorCount)), completionPortThreads);
+
             foreach (var slot in Slots)
             {
                 var AuxConnection = session.GetAuxiliarySession(slot);
@@ -220,19 +226,55 @@ namespace ArchipelagoDiscordClientLegacy.Helpers
                     continue;
                 }
 
-                var ConnectionResult = AuxConnection.TryConnectAndLogin(
-                    null,
-                    slot,
-                    ItemsHandlingFlags.AllItems,
-                    Constants.APVersion,
-                    [Constants.ArchipelagoTags.TextOnly.ToString()],
-                    null,
-                    session.ConnectionInfo.Password);
+                var loginCompleted = new TaskCompletionSource<LoginResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnLoginPacket(ArchipelagoPacketBase packet)
+                {
+                    if (packet is ConnectedPacket or ConnectionRefusedPacket)
+                        loginCompleted.TrySetResult(LoginResult.FromPacket(packet));
+                }
+                AuxConnection.Socket.PacketReceived += OnLoginPacket;
+                try
+                {
+                    var ConnectionResult = AuxConnection.TryConnectAndLogin(
+                        null,
+                        slot,
+                        ItemsHandlingFlags.AllItems,
+                        Constants.APVersion,
+                        [Constants.ArchipelagoTags.TextOnly.ToString()],
+                        null,
+                        session.ConnectionInfo.Password);
 
-                if (ConnectionResult is LoginSuccessful)
-                    CreatedSessions.Add(slot);
-                else
-                    FailedLogins.Add(slot);
+                    if (ConnectionResult is LoginFailure timeout && timeout.Errors.Contains("Connection timed out.")
+                        && AuxConnection.Socket.Connected)
+                    {
+                        try { ConnectionResult = loginCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult(); }
+                        catch (TimeoutException) { }
+                    }
+
+                    if (ConnectionResult is LoginSuccessful)
+                    {
+                        CreatedSessions.Add(slot);
+                        continue;
+                    }
+                    if (ConnectionResult is LoginFailure failure)
+                        Console.WriteLine($"Auxiliary login failed for {slot}: {string.Join("; ", failure.Errors)}");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Auxiliary login failed for {slot}: {ex.Message}");
+                }
+                finally
+                {
+                    AuxConnection.Socket.PacketReceived -= OnLoginPacket;
+                }
+
+                try
+                {
+                    if (AuxConnection.Socket.Connected)
+                        AuxConnection.Socket.DisconnectAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                }
+                catch (Exception ex) { Console.WriteLine($"Auxiliary disconnect failed for {slot}: {ex.Message}"); }
+                FailedLogins.Add(slot);
             }
 
             OnAuxSessionCreated?.Invoke(session, CreatedSessions);
